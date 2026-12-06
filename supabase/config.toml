@@ -1,0 +1,5 @@
+[functions.register-member]
+verify_jwt = false
+
+[functions.member-reset-password]
+verify_jwt = false

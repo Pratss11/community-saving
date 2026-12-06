@@ -1,2 +1,95 @@
-# community-saving
-local fund management &amp; track
+# Community Saving
+
+Community savings and loan management app built with React and Vite. The app uses Supabase for authentication, shared records, and realtime updates.
+
+## Setup
+
+1. Install dependencies with `npm install`.
+2. Copy `.env.example` to `.env.local`.
+3. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (or `VITE_SUPABASE_PUBLISHABLE_KEY`) in `.env.local`.
+4. Run `npm run dev`.
+
+Do not put a Supabase service-role key in a Vite environment variable.
+
+## Supabase setup
+
+1. Enable Email/Password authentication in Supabase.
+2. On a new Supabase project, run [`supabase/migrations/20261206_community_saving.sql`](./supabase/migrations/20261206_community_saving.sql) first. Do not rerun it on the already-configured project unless needed.
+3. Before changing the current project’s storage, run [`supabase/backup_community_app_state.sql`](./supabase/backup_community_app_state.sql) in the Supabase SQL Editor and verify that it returns a backup row for `main`.
+4. Then run [`supabase/migrations/20261207_normalized_storage.sql`](./supabase/migrations/20261207_normalized_storage.sql) in the same project. This is a Supabase schema/RPC setup, not a Firebase migration. It keeps the existing 40 normalized members and auth roles, starts with empty normalized financial tables, and does not copy, modify, or delete entries in `community_app_state` or its backup.
+5. Create or invite the account that will administer the community. The current project uses `admin`, `treasurer`, and `member` roles; the app treats `member` as read-only.
+6. To assign a role, replace the email in this example:
+
+```sql
+update public.user_profiles
+set role = 'admin'
+where id = (
+  select id from auth.users where email = 'admin@example.com'
+);
+```
+
+The normalized-storage script runs in a transaction. If it reports an error before `COMMIT`, correct the reported issue and rerun the full script; do not run only the remaining statements.
+
+Do not change existing Admin or Treasurer profile roles during this cutover. Row-level security remains enabled; normalized reads/writes are performed through role-checked database functions.
+
+If the app reports `Could not find the function public.load_community_data` in the schema cache, check whether the RPC was created:
+
+```sql
+select to_regprocedure('public.load_community_data()') as load_function,
+       to_regprocedure('public.sync_community_app_data(jsonb,bigint)') as save_function;
+```
+
+If either result is `null`, run the backup script first (if not already backed up), then run the normalized-storage migration. If both functions exist, refresh PostgREST's schema cache instead:
+
+```sql
+notify pgrst, 'reload schema';
+```
+
+Do not rerun the full normalized-storage migration if it already completed; its preflight intentionally stops when normalized financial tables are populated.
+
+If Supabase reports `permission denied for table user_profiles`, run:
+
+```sql
+grant usage on schema public to authenticated;
+grant select on table public.user_profiles to authenticated;
+grant execute on function public.can_manage_community_finances() to authenticated;
+```
+
+## Member registration and access
+
+After normalized storage is configured, run [`supabase/migrations/20261208_member_self_service.sql`](./supabase/migrations/20261208_member_self_service.sql) once. It adds one-time registration invites, member-only identity/data RPCs, and password-reset audit records; it does not change member IDs or financial rows.
+
+For Admin-issued password reset codes, run [`supabase/migrations/20261209_member_password_reset_codes.sql`](./supabase/migrations/20261209_member_password_reset_codes.sql) once after the member self-service migration.
+
+Deploy or redeploy the Edge Functions with the Supabase CLI:
+
+```powershell
+supabase functions deploy admin-create-member-invite
+supabase functions deploy admin-reset-member-password
+supabase functions deploy register-member
+supabase functions deploy member-reset-password
+```
+
+Set `APP_ORIGIN` to the exact web-app origin so the functions allow browser requests from the deployed app. For local Vite development, the default is `http://localhost:5173`.
+
+```powershell
+supabase secrets set APP_ORIGIN=https://your-app.example
+```
+
+Supabase Edge Functions use the server-side `SUPABASE_SERVICE_ROLE_KEY`; never add it to `.env.local` or a `VITE_` variable. From the Admin account's Members page, create a registration invite and share its one-time code privately. The member registers with their existing Member ID and chooses their password.
+
+For a forgotten password, the Admin creates a one-time reset code from the Members page and shares it privately. The member enters that code and chooses a new password. Admins cannot view or set the member's password. The reset action is audited with the Admin identity and timestamp. Admin/Treasurer email login remains unchanged.
+
+Member accounts receive only their assigned member's records through the scoped database RPC and existing RLS rules. The member dashboard is read-only. Members who forget their password should contact their Admin to receive a one-time reset code.
+
+## Data
+
+- After normalized-storage setup, `members`, `loans`, `transactions`, and `monthly_savings` are the primary financial tables. `community_app_payments` stores the app-level payment identity/idempotency metadata needed to group ledger lines.
+- The legacy `public.community_app_state` row `id = 'main'` is retained unchanged, and a point-in-time copy is stored in `public.community_app_state_backups`. Neither is deleted.
+- `transactions` is an append-only ledger for payments, disbursements, reversals, and cancellation undo entries. `monthly_savings` stores the per-member/month aggregate, so multiple regular payments in a month do not violate its existing uniqueness constraint.
+- User roles are stored in `public.user_profiles`.
+- A browser-local copy is kept at `localStorage` key `community-saving-complete-v2`.
+- Use **Data management → Download JSON** to create a backup before restoring or resetting records.
+- When signed in, normalized Supabase data is authoritative. Restoring a JSON backup merges records; resetting marks active records cancelled instead of deleting financial history. The old JSONB snapshot is retained for reference but is not loaded into the new app.
+
+There is no provider switch or data-migration flow in the app.
