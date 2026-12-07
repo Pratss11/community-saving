@@ -16,12 +16,19 @@ import {
   resetPassword,
   logoutSupabase
 } from "./supabase";
+import {
+  calculateLoanFundAllocation,
+  getLoanFundAllocation
+} from "./fund-utilization";
+import {
+  calculateFundLedgers,
+  calculateLoanCashAllocations,
+  getLoanPosition,
+  MONTHS,
+  monthIndex
+} from "./loan-engine";
 
 const YEAR = 2027;
-const MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December"
-];
 const STORAGE_KEY = "community-saving-complete-v2";
 const PENDING_SYNC_KEY = "community-saving-pending-cloud-sync-v1";
 
@@ -51,7 +58,6 @@ const createUUID = () => {
   const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0"));
   return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
 };
-const monthIndex = (m) => MONTHS.indexOf(m);
 const getMonthFromDate = (date) => MONTHS[Number(date.split("-")[1]) - 1];
 
 function emptyData() {
@@ -118,7 +124,6 @@ function ledgerLinesForTransaction(transaction, data) {
   const principalType = loan.kind === "small"
     ? "small_principal_repayment"
     : "normal_principal_repayment";
-  const principalFund = loan.kind === "small" ? "interest" : "general";
   const lines = [];
 
   if (transaction.type === "interest") {
@@ -130,13 +135,25 @@ function ledgerLinesForTransaction(transaction, data) {
       amount: Number(transaction.amount)
     });
   } else if (transaction.type === "principal") {
-    lines.push({
-      key: "principal",
-      transactionType: principalType,
-      fund: principalFund,
-      fundDirection: 1,
-      amount: Number(transaction.amount)
-    });
+    const principalAllocation = allocation || {};
+    if (principalAllocation.generalPrincipal > 0) {
+      lines.push({
+        key: "principal-general",
+        transactionType: principalType,
+        fund: "general",
+        fundDirection: 1,
+        amount: principalAllocation.generalPrincipal
+      });
+    }
+    if (principalAllocation.interestPrincipal > 0) {
+      lines.push({
+        key: "principal-interest",
+        transactionType: principalType,
+        fund: "interest",
+        fundDirection: 1,
+        amount: principalAllocation.interestPrincipal
+      });
+    }
   } else if (transaction.type === "loan-payment") {
     if (allocation.interest > 0) {
       lines.push({
@@ -147,13 +164,22 @@ function ledgerLinesForTransaction(transaction, data) {
         amount: allocation.interest
       });
     }
-    if (allocation.principal > 0) {
+    if (allocation.generalPrincipal > 0) {
       lines.push({
-        key: "principal",
+        key: "principal-general",
         transactionType: principalType,
-        fund: principalFund,
+        fund: "general",
         fundDirection: 1,
-        amount: allocation.principal
+        amount: allocation.generalPrincipal
+      });
+    }
+    if (allocation.interestPrincipal > 0) {
+      lines.push({
+        key: "principal-interest",
+        transactionType: principalType,
+        fund: "interest",
+        fundDirection: 1,
+        amount: allocation.interestPrincipal
       });
     }
   } else {
@@ -205,272 +231,6 @@ function mergePendingChanges(localData, baselineData, remoteData) {
     members: mergeRows("members"),
     loans: mergeRows("loans"),
     transactions: mergeRows("transactions")
-  };
-}
-
-// Cash accounting uses actual active transactions only. Accrued/pending interest
-// is a receivable, not cash, so it is deliberately excluded from both ledgers.
-function calculateLoanCashAllocations(data, throughMonth) {
-  const end = monthIndex(throughMonth);
-  const activeTx = (data.transactions || [])
-    .filter(t => t.status !== "cancelled")
-    .slice()
-    .sort((a, b) =>
-      String(a.date).localeCompare(String(b.date)) ||
-      (data.transactions || []).findIndex(x => x.id === a.id) -
-      (data.transactions || []).findIndex(x => x.id === b.id)
-    );
-  const loans = (data.loans || []).filter(l => l.status !== "cancelled");
-  const allocations = {};
-
-  for (const loan of loans) {
-    let principal = Number(loan.amount || 0);
-    let unpaidInterest = 0;
-    const start = monthIndex(loan.startMonth);
-    if (start < 0 || end < start) continue;
-
-    for (let i = start; i <= end; i++) {
-      const month = MONTHS[i];
-      if (i > start) {
-        unpaidInterest += Math.round(principal * Number(loan.rate || 0)) / 100;
-      }
-
-      const monthTx = activeTx.filter(t =>
-        t.loanId === loan.id && t.month === month
-      );
-
-      for (const t of monthTx) {
-        const amount = Math.max(0, Number(t.amount || 0));
-        let interestPart = 0;
-        let principalPart = 0;
-
-        if (t.type === "interest") {
-          interestPart = Math.min(amount, unpaidInterest);
-          unpaidInterest -= interestPart;
-        } else if (t.type === "principal") {
-          principalPart = Math.min(amount, principal);
-          principal -= principalPart;
-        } else if (t.type === "loan-payment") {
-          interestPart = Math.min(amount, unpaidInterest);
-          unpaidInterest -= interestPart;
-          principalPart = Math.min(amount - interestPart, principal);
-          principal -= principalPart;
-        } else if (t.type === "regular") {
-// Existing app rule: regular savings linked to a loan reduce principal.
-          principalPart = Math.min(amount, principal);
-          principal -= principalPart;
-        }
-
-        allocations[t.id] = { interest: interestPart, principal: principalPart };
-      }
-    }
-  }
-  return allocations;
-}
-
-function calculateFundLedgers(data, throughMonth) {
-  const end = monthIndex(throughMonth);
-  const activeTx = (data.transactions || [])
-    .filter(t => t.status !== "cancelled")
-    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const activeLoans = (data.loans || []).filter(l => l.status !== "cancelled");
-  const loanById = new Map(activeLoans.map(l => [l.id, l]));
-  const allocations = calculateLoanCashAllocations(data, throughMonth);
-
-  let generalBalance = 0;
-  let interestBalance = 0;
-  const generalRows = [];
-  const interestRows = [];
-
-  for (let i = 0; i <= end; i++) {
-    const m = MONTHS[i];
-    const txs = activeTx.filter(t => t.month === m);
-    const savings = txs
-      .filter(t => t.type === "regular")
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-
-    let normalPrincipalRecovered = 0;
-    let smallPrincipalRecovered = 0;
-    let interestCollected = 0;
-
-    for (const t of txs) {
-      const loan = loanById.get(t.loanId);
-      if (!loan) continue;
-      const allocation = allocations[t.id] || { interest: 0, principal: 0 };
-
-// Interest is transferred to the Interest Fund only when actually paid.
-      interestCollected += allocation.interest;
-
-// Principal recovery returns to the fund that originally issued the loan.
-      if (loan.kind === "small") {
-        smallPrincipalRecovered += allocation.principal;
-      } else if (t.type !== "regular") {
-        normalPrincipalRecovered += allocation.principal;
-      }
-    }
-
-    const normalDisbursed = activeLoans
-      .filter(l => l.kind !== "small" && l.startMonth === m)
-      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
-    const smallDisbursed = activeLoans
-      .filter(l => l.kind === "small" && l.startMonth === m)
-      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
-
-    const generalOpening = generalBalance;
-    const generalReceived = savings + normalPrincipalRecovered;
-    generalBalance = generalOpening + generalReceived - normalDisbursed;
-
-    if (savings > 0 || normalPrincipalRecovered > 0 || normalDisbursed > 0) {
-      generalRows.push({
-        month: m,
-        opening: generalOpening,
-        savings,
-        repayments: normalPrincipalRecovered,
-        totalReceived: generalReceived,
-        disbursed: normalDisbursed,
-        closing: generalBalance
-      });
-    }
-
-    const interestOpening = interestBalance;
-    const interestReceipts = interestCollected + smallPrincipalRecovered;
-    interestBalance = interestOpening + interestReceipts - smallDisbursed;
-
-    if (interestCollected > 0 || smallPrincipalRecovered > 0 || smallDisbursed > 0) {
-      interestRows.push({
-        month: m,
-        opening: interestOpening,
-        interestCollected,
-        smallPrincipalRecovered,
-        receipts: interestReceipts,
-        disbursed: smallDisbursed,
-        closing: interestBalance
-      });
-    }
-  }
-
-  return {
-    generalRows,
-    interestRows,
-    generalBalance,
-    interestBalance,
-    allocations
-  };
-}
-
-/*
-  Interest calculation:
-  - No interest in the loan issue month.
-  - Interest starts from the following month.
-  - Interest = opening principal × monthly rate.
-  - Unpaid interest carries forward.
-  - Regular savings reduce principal after monthly interest.
-  - Loan payment is allocated to interest first, then principal.
-*/
-function getLoanPosition(loan, transactions, throughMonth) {
-  let principal = Number(loan.amount || 0);
-  let unpaidInterest = 0;
-  let totalInterestCharged = 0;
-  let totalInterestPaid = 0;
-  let totalPrincipalPaid = 0;
-  const schedule = [];
-
-  const start = monthIndex(loan.startMonth);
-  const end = monthIndex(throughMonth);
-
-  if (start < 0 || end < start) {
-    return {
-      principal,
-      interest: 0,
-      totalInterestCharged: 0,
-      totalInterestPaid: 0,
-      totalPrincipalPaid: 0,
-      schedule: []
-    };
-  }
-
-  for (let m = start; m <= end; m++) {
-    const month = MONTHS[m];
-    const openingPrincipal = principal;
-
-    const newInterest = m === start
-      ? 0
-      : Math.round(openingPrincipal * Number(loan.rate || 0)) / 100;
-
-    unpaidInterest += newInterest;
-    totalInterestCharged += newInterest;
-
-    const monthTransactions = transactions
-      .filter((t) =>
-
-        t.loanId === loan.id &&
-        t.month === month &&
-        t.status !== "cancelled"
-      )
-      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-
-    let regularReduction = 0;
-    let principalPaid = 0;
-    let interestPaid = 0;
-
-    for (const t of monthTransactions) {
-      const amount = Number(t.amount || 0);
-
-      if (t.type === "regular") {
-        regularReduction += amount;
-      }
-
-      if (t.type === "interest") {
-        const paid = Math.min(amount, unpaidInterest);
-        unpaidInterest -= paid;
-        interestPaid += paid;
-      }
-
-      if (t.type === "principal") {
-        const paid = Math.min(amount, principal);
-        principal -= paid;
-        principalPaid += paid;
-      }
-
-      if (t.type === "loan-payment") {
-        const interestPart = Math.min(amount, unpaidInterest);
-        unpaidInterest -= interestPart;
-        interestPaid += interestPart;
-
-        const principalPart = Math.min(amount - interestPart, principal);
-        principal -= principalPart;
-        principalPaid += principalPart;
-      }
-    }
-
-    if (regularReduction > 0) {
-      const reduction = Math.min(regularReduction, principal);
-      principal -= reduction;
-      principalPaid += reduction;
-    }
-
-    totalInterestPaid += interestPaid;
-    totalPrincipalPaid += principalPaid;
-
-    schedule.push({
-      month,
-      openingPrincipal,
-      newInterest,
-      interestDue: unpaidInterest,
-      interestPaid,
-      regularReduction,
-      principalPaid,
-      closingPrincipal: principal
-    });
-  }
-
-  return {
-    principal: Math.max(0, principal),
-    interest: Math.max(0, unpaidInterest),
-    totalInterestCharged,
-    totalInterestPaid,
-    totalPrincipalPaid,
-    schedule
   };
 }
 
@@ -945,12 +705,16 @@ export default function App() {
   const monthTransactions = activeTransactions.filter(
     (t) => t.month === month
   );
-// Separate cash ledgers: general pooled fund and small-loan interest fund.
+// The two cash ledgers remain separate even though both fund loan disbursements.
   const fundLedgers = calculateFundLedgers(data, month);
   const monthlyFundRows = fundLedgers.generalRows;
   const interestFundRows = fundLedgers.interestRows;
   const currentAvailableFund = fundLedgers.generalBalance;
   const smallLoanInterestFund = fundLedgers.interestBalance;
+  const availableLoanFund = Math.max(
+    0,
+    currentAvailableFund + smallLoanInterestFund
+  );
 
   const totalRegular = monthTransactions
     .filter((t) => t.type === "regular")
@@ -1234,17 +998,31 @@ export default function App() {
     }
     const amount = Number(values.amount);
 
-    if (!values.memberId || amount <= 0 || !amount) {
+    if (!values.memberId || !Number.isFinite(amount) || amount <= 0) {
       alert("Select a member and enter a valid loan amount.");
       return;
     }
 
     const fundsAtIssue = calculateFundLedgers(data, values.startMonth);
-    const available = values.kind === "small"
-      ? fundsAtIssue.interestBalance
-      : fundsAtIssue.generalBalance;
-    if (amount > available) {
-      alert(        `${values.kind === "small" ? "Interest Fund" : "General Fund"} has only ${money(available)} available for ${values.startMonth}. Loan cannot be disbursed.`      );
+    const allocation = calculateLoanFundAllocation(
+      amount,
+      fundsAtIssue.generalBalance,
+      fundsAtIssue.interestBalance
+    );
+    if (allocation.unfundedAmount > 0) {
+      alert(
+        `Only ${money(allocation.availableTotal)} is available across both funds for ${values.startMonth}. Loan cannot be disbursed.`
+      );
+      return;
+    }
+
+    const allocationConfirmed = window.confirm(
+      `Confirm ${values.kind === "small" ? "Small Amount" : "Normal"} Loan of ${money(amount)}?\n\n` +
+      `General Fund used: ${money(allocation.generalFundUsed)}\n` +
+      `Interest Fund used: ${money(allocation.interestFundUsed)}\n` +
+      `Available combined fund: ${money(allocation.availableTotal)}`
+    );
+    if (!allocationConfirmed) {
       return;
     }
 
@@ -1252,6 +1030,10 @@ export default function App() {
       id: `LN-${Date.now().toString().slice(-7)}`,
       memberId: values.memberId,
       amount,
+      generalFundUsed: allocation.generalFundUsed,
+      interestFundUsed: allocation.interestFundUsed,
+      loanDate: `${year}-${String(monthIndex(values.startMonth) + 1).padStart(2, "0")}-01`,
+      startYear: year,
       rate: Number(values.rate),
       startMonth: values.startMonth,
       kind: values.kind,
@@ -1476,6 +1258,8 @@ export default function App() {
         Member: memberName(loan.memberId),
         Type: loan.kind,
         "Original Loan": loan.amount,
+        "General Fund Used": getLoanFundAllocation(loan).generalFundUsed,
+        "Interest Fund Used": getLoanFundAllocation(loan).interestFundUsed,
         "Interest Rate": loan.rate,
         "Issue Month": loan.startMonth,
         "Principal Remaining": pos.principal,
@@ -1498,15 +1282,15 @@ export default function App() {
 
     const generalFundRows = monthlyFundRows.map(row => ({
       Month: row.month,       "Opening Balance": row.opening,       "Savings Received": row.savings,
-      "Normal Loan Repayments": row.repayments,       "Total Cash Received": row.totalReceived,
-      "Normal Loans Disbursed": row.disbursed,       "Closing Balance": row.closing
+      "Principal Repaid to General Fund": row.repayments,       "Total Cash Received": row.totalReceived,
+      "Loans Disbursed from General Fund": row.disbursed,       "Closing Balance": row.closing
     }));
     const interestFundExportRows = interestFundRows.map(row => ({
       Month: row.month,       "Opening Interest Fund": row.opening,
       "Interest Actually Collected": row.interestCollected,
-      "Small Loan Principal Recovered": row.smallPrincipalRecovered,
+      "Principal Repaid to Interest Fund": row.principalRecovered,
       "Total Cash Added": row.receipts,
-      "Small Loans Disbursed": row.disbursed,       "Closing Interest Fund": row.closing
+      "Loans Disbursed from Interest Fund": row.disbursed,       "Closing Interest Fund": row.closing
     }));
 
     XLSX.utils.book_append_sheet(      wb, XLSX.utils.json_to_sheet(memberRows), "Members"    );
@@ -2026,6 +1810,11 @@ setPage(name);
                 <Stat label="Total members" value={data.members.length} />
   <Stat label="General Fund Balance" value={money(currentAvailableFund)} />
   <Stat label="Interest Fund Balance" value={money(smallLoanInterestFund)} />
+  <Stat
+    label="AVAILABLE LOAN FUND"
+    value={money(availableLoanFund)}
+    hint={`General ${money(currentAvailableFund)} · Interest ${money(smallLoanInterestFund)}`}
+  />
   <Stat label="Savings received" value={money(totalRegular)} />
   <Stat label="Interest collected" value={money(totalInterestCollected)} />
   <Stat label="Active loans" value={activeLoans.length} />
@@ -2037,7 +1826,7 @@ setPage(name);
                   <div className="panel-heading">
     <div>
       <h3>Monthly Fund Balance</h3>
-                  <p>Members’ savings + normal-loan principal recovered − normal loans disbursed (interest excluded)</p>
+                  <p>Members’ savings and principal returned to the General Fund, less lending from it</p>
                 </div>
                   <strong>{money(currentAvailableFund)}</strong>
                                   </div>
@@ -2049,7 +1838,7 @@ setPage(name);
           <th>Month</th>
           <th>Opening Balance</th>
           <th>Savings Received</th>
-          <th>Normal Principal Repaid</th>
+          <th>Principal Repaid to General Fund</th>
           <th>Total Received</th>
           <th>Loan Given</th>
           <th>Closing Balance</th>
@@ -2077,23 +1866,37 @@ setPage(name);
                   <div className="panel-heading">
     <div>
       <h3>Interest Fund</h3>
-                  <p>Interest actually paid on any loan + small-loan principal recovered − small loans disbursed</p>
+                  <p>Interest actually paid and principal returned to the Interest Fund, less lending from it</p>
                 </div>
                   <strong>{money(smallLoanInterestFund)}</strong>
                                   </div>
 <div className="table-wrap">
     <table>
-      <thead><tr><th>Month</th><th>Opening</th><th>Interest Collected</th><th>Small Principal Recovered</th><th>Small Loans Given</th><th>Closing</th></tr></thead>
+      <thead><tr><th>Month</th><th>Opening</th><th>Interest Collected</th><th>Principal Repaid to Interest Fund</th><th>Loans Given</th><th>Closing</th></tr></thead>
       <tbody>
         {interestFundRows.map(row => <tr key={row.month}>
           <td><strong>{row.month}</strong></td><td>{money(row.opening)}</td>
-          <td>{money(row.interestCollected)}</td><td>{money(row.smallPrincipalRecovered)}</td>
+          <td>{money(row.interestCollected)}</td><td>{money(row.principalRecovered)}</td>
           <td>{money(row.disbursed)}</td><td><strong>{money(row.closing)}</strong></td>
         </tr>)}
       </tbody>
     </table>
     {!interestFundRows.length && <div className="empty-state">No Interest Fund transactions recorded up to {month}.</div>}
               </div>
+</section>
+
+<section className="panel fund-utilization-panel">
+  <div className="panel-heading">
+    <div>
+      <h3>Fund Utilization</h3>
+      <p>Available contributions to the combined lending pool</p>
+    </div>
+    <strong>{money(availableLoanFund)}</strong>
+  </div>
+  <div className="fund-utilization-sources">
+    <div><span>General Fund available</span><strong>{money(currentAvailableFund)}</strong></div>
+    <div><span>Interest Fund available</span><strong>{money(smallLoanInterestFund)}</strong></div>
+  </div>
 </section>
 
               <div className="content-grid">
@@ -2489,6 +2292,9 @@ setPage(name);
           transactions={data.transactions}
           month={month}
           year={year}
+          getFundBalancesAtMonth={(targetMonth) =>
+            calculateFundLedgers(data, targetMonth)
+          }
           onClose={() => setModal(null)}
           onCreateLoan={createLoan}
           onAddTransaction={addTransaction}
@@ -2918,6 +2724,7 @@ modal,
   transactions,
   month,
   year,
+  getFundBalancesAtMonth,
   onClose,
   onCreateLoan,
   onAddTransaction,
@@ -2974,6 +2781,13 @@ const [dueDate, setDueDate] = useState("");
 
   const pendingInterest = position?.interest || 0;
   const principalBalance = position?.principal || 0;
+  const requestedLoanAmount = Number(amount) || 0;
+  const fundsAtIssue = getFundBalancesAtMonth(startMonth);
+  const loanFundAllocation = calculateLoanFundAllocation(
+    requestedLoanAmount,
+    fundsAtIssue.generalBalance,
+    fundsAtIssue.interestBalance
+  );
 
   const totalMemberInterest = activeMemberLoans.reduce(
     (sum, loan) =>
@@ -3144,6 +2958,11 @@ className="modal-backdrop"
                     {loan.id} — {money(loan.amount)}
                   </strong>
                   <p>{loan.rate}% monthly · {loan.startMonth}</p>
+                  <p>
+                    Fund allocation: General{" "}
+                    {money(getLoanFundAllocation(loan).generalFundUsed)} · Interest{" "}
+                    {money(getLoanFundAllocation(loan).interestFundUsed)}
+                  </p>
                   <p>Principal remaining: {money(pos.principal)}</p>
                   <p>Interest charged: {money(pos.totalInterestCharged)}</p>
                   <p>Interest paid: {money(pos.totalInterestPaid)}</p>
@@ -3292,6 +3111,31 @@ setMemberId(e.target.value);
                           />
           </label>
 
+          <div className="payment-info loan-fund-preview">
+            <div>
+              <span>Available Combined Fund</span>
+              <strong>{money(loanFundAllocation.availableTotal)}</strong>
+            </div>
+            <div>
+              <span>General Fund Used</span>
+              <strong>{money(loanFundAllocation.generalFundUsed)}</strong>
+            </div>
+            <div>
+              <span>Interest Fund Used</span>
+              <strong>{money(loanFundAllocation.interestFundUsed)}</strong>
+            </div>
+            <div>
+              <span>Total Loan Amount</span>
+              <strong>{money(requestedLoanAmount)}</strong>
+            </div>
+          </div>
+          {loanFundAllocation.unfundedAmount > 0 && (
+            <p className="form-hint danger-text">
+              This loan exceeds the combined available balance by{" "}
+              {money(loanFundAllocation.unfundedAmount)}.
+            </p>
+          )}
+
           <label className="field">
                     <span>            Monthly interest rate</span>
             <select
@@ -3369,7 +3213,11 @@ setMemberId(e.target.value);
                   <button
                     className="btn btn-primary full-width"
                     onClick={submit}
-                    disabled={isSubmitting}
+                    disabled={
+                      isSubmitting ||
+                      requestedLoanAmount <= 0 ||
+                      loanFundAllocation.unfundedAmount > 0
+                    }
                   >
                     {isSubmitting ? "Saving..." : "Create loan"}
                   </button>

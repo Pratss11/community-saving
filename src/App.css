@@ -607,6 +607,11 @@ td small { display: block; margin-top: 4px; color: #99a4b3; font-size: 9px; }
 .payment-info span, .payment-info strong { display: block; }
 .payment-info span { color: #8290a4; font-size: 9px; }
 .payment-info strong { margin-top: 6px; color: #243b5d; font-size: 13px; }
+.loan-fund-preview { grid-column: 1 / -1; margin: 0; }
+.fund-utilization-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.fund-utilization-sources div { display: flex; justify-content: space-between; gap: 12px; padding: 13px; border-radius: 9px; background: #f4f7fb; }
+.fund-utilization-sources span { color: #8290a4; font-size: 10px; }
+.fund-utilization-sources strong { color: #243b5d; font-size: 12px; }
 
 .member-dashboard {
   width: min(1200px, 100%);
@@ -731,4 +736,5 @@ a:focus-visible {
   .stat-card > span { font-size: 9px; }
   .topbar h1 { font-size: 23px; }
   .payment-info { grid-template-columns: 1fr; }
+  .fund-utilization-sources { grid-template-columns: 1fr; }
 }
