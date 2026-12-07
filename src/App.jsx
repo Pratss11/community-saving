@@ -2998,9 +2998,9 @@ const [dueDate, setDueDate] = useState("");
         return;
       }
 
-      if (modal.type === "add-member") {
+      if (modal.type === "add-external-borrower") {
         if (!memberNameValue.trim()) {
-          alert("Member name cannot be empty.");
+          alert("Borrower name cannot be empty.");
           return;
         }
         if (!phone.trim()) {
@@ -3008,21 +3008,21 @@ const [dueDate, setDueDate] = useState("");
           return;
         }
 
-        if (modal.type === "add-external-borrower") {
-          if (!memberNameValue.trim()) {
-            alert("Borrower name cannot be empty.");
-            return;
-          }
-          if (!phone.trim()) {
-            alert("Phone number cannot be empty.");
-            return;
-          }
+        await onAddExternalBorrower({
+          name: memberNameValue.trim(),
+          phone: phone.trim(),
+          photo: photo.trim()
+        });
+        return;
+      }
 
-          await onAddExternalBorrower({
-            name: memberNameValue.trim(),
-            phone: phone.trim(),
-            photo: photo.trim()
-          });
+      if (modal.type === "add-member") {
+        if (!memberNameValue.trim()) {
+          alert("Member name cannot be empty.");
+          return;
+        }
+        if (!phone.trim()) {
+          alert("Phone number cannot be empty.");
           return;
         }
 
