@@ -12,6 +12,7 @@ import {
   registerMember,
   createMemberInvite,
   createCommunityMember,
+  createExternalBorrower,
   createMemberPasswordResetCode,
   submitMemberPasswordReset,
   resetPassword,
@@ -69,6 +70,7 @@ function emptyData() {
       phone: "",
       photo: ""
     })),
+    externalBorrowers: [],
     loans: [],
     transactions: [],
     monthlySavings: [],
@@ -84,6 +86,9 @@ function loadData() {
     const parsed = JSON.parse(saved);
     return {
       members: Array.isArray(parsed.members) ? parsed.members : emptyData().members,
+      externalBorrowers: Array.isArray(parsed.externalBorrowers)
+        ? parsed.externalBorrowers
+        : [],
       loans: Array.isArray(parsed.loans) ? parsed.loans : [],
       transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
       monthlySavings: Array.isArray(parsed.monthlySavings) ? parsed.monthlySavings : [],
@@ -230,6 +235,7 @@ function mergePendingChanges(localData, baselineData, remoteData) {
 
   return {
     members: mergeRows("members"),
+    externalBorrowers: mergeRows("externalBorrowers"),
     loans: mergeRows("loans"),
     transactions: mergeRows("transactions")
   };
@@ -462,6 +468,9 @@ export default function App() {
               members: Array.isArray(remoteData.members)
                 ? remoteData.members
                 : emptyData().members,
+              externalBorrowers: Array.isArray(remoteData.externalBorrowers)
+                ? remoteData.externalBorrowers
+                : [],
               loans: Array.isArray(remoteData.loans) ? remoteData.loans : [],
               transactions: Array.isArray(remoteData.transactions)
                 ? remoteData.transactions
@@ -676,7 +685,9 @@ export default function App() {
   );
 
   const memberName = (id) =>
-    data.members.find((m) => m.id === id)?.name || "Unknown member";
+    data.members.find((m) => m.id === id)?.name ||
+    data.externalBorrowers.find((borrower) => borrower.id === id)?.name ||
+    "Unknown member";
 
     const memberLoans = (memberId) =>
     data.loans.filter(
@@ -742,7 +753,7 @@ export default function App() {
     (m) => isRegularPaid(m.id)
   ).length;
 
-  const memberSummary = data.members.map((member) => {
+  const borrowerSummary = [...data.members, ...data.externalBorrowers].map((member) => {
     const loans = memberLoans(member.id);
     const positions = loans.map((loan) => ({
       loan,
@@ -774,7 +785,10 @@ export default function App() {
     };
   });
 
-  const pendingInterestMembers = memberSummary
+  const memberSummary = borrowerSummary.filter(
+    (item) => !item.member.id.startsWith("EXT")
+  );
+  const pendingInterestMembers = borrowerSummary
     .filter((m) => m.interestRemaining > 0)
     .sort((a, b) => b.interestRemaining - a.interestRemaining);
   const canEdit = ["admin", "treasurer"].includes(userProfile.role);
@@ -920,6 +934,15 @@ export default function App() {
       notify("Viewer accounts cannot record transactions.");
       return false;
     }
+    if (
+      transaction.type === "regular" &&
+      dataRef.current.externalBorrowers.some(
+        (borrower) => borrower.id === transaction.memberId
+      )
+    ) {
+      notify("External borrowers cannot record regular savings.");
+      return false;
+    }
     const idempotencyKey = transaction.idempotencyKey || createUUID();
     if (dataRef.current.transactions.some(
       (item) => item.idempotencyKey === idempotencyKey
@@ -999,8 +1022,18 @@ export default function App() {
     }
     const amount = Number(values.amount);
 
-    if (!values.memberId || !Number.isFinite(amount) || amount <= 0) {
-      alert("Select a member and enter a valid loan amount.");
+    const borrowerType = values.borrowerType === "external"
+      ? "external"
+      : "member";
+    const borrowerOptions = borrowerType === "external"
+      ? data.externalBorrowers
+      : data.members;
+    if (
+      !borrowerOptions.some((borrower) => borrower.id === values.memberId) ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
+      alert("Select a borrower and enter a valid loan amount.");
       return;
     }
 
@@ -1030,6 +1063,7 @@ export default function App() {
     const loan = {
       id: `LN-${Date.now().toString().slice(-7)}`,
       memberId: values.memberId,
+      borrowerType,
       amount,
       generalFundUsed: allocation.generalFundUsed,
       interestFundUsed: allocation.interestFundUsed,
@@ -1218,6 +1252,25 @@ export default function App() {
     notify(`Member ${result.member.id} added.`);
   }
 
+  async function addExternalBorrower(values) {
+    if (!isAdmin) {
+      throw new Error("Only administrators can add external borrowers.");
+    }
+
+    const result = await createExternalBorrower(values);
+    cloudRevisionRef.current = result.revision;
+    updateData((prev) => ({
+      ...prev,
+      externalBorrowers: prev.externalBorrowers.some(
+        (borrower) => borrower.id === result.borrower.id
+      )
+        ? prev.externalBorrowers
+        : [...prev.externalBorrowers, result.borrower]
+    }));
+    setModal(null);
+    notify(`External borrower ${result.borrower.id} added.`);
+  }
+
   function resetAllData() {
     if (!isAdmin) {
       notify("Only administrators can reset all data.");
@@ -1269,11 +1322,23 @@ export default function App() {
       "Regular Savings This Month": regularTotal(item.member.id)
     }));
 
+    const externalBorrowerRows = borrowerSummary
+      .filter((item) => item.member.id.startsWith("EXT"))
+      .map((item) => ({
+        "Borrower ID": item.member.id,
+        Name: item.member.name,
+        Phone: item.member.phone || "",
+        "Loan Taken": item.totalBorrowed,
+        "Principal Repaid": item.principalRepaid,
+        "Principal Remaining": item.principalRemaining,
+        "Interest Pending": item.interestRemaining
+      }));
+
     const loanRows = data.loans.map((loan) => {
       const pos = loanPosition(loan);
       return {
         "Loan ID": loan.id,
-        Member: memberName(loan.memberId),
+        Borrower: memberName(loan.memberId),
         Type: loan.kind,
         "Original Loan": loan.amount,
         "General Fund Used": getLoanFundAllocation(loan).generalFundUsed,
@@ -1290,7 +1355,7 @@ export default function App() {
       Date: t.date,
       Month: t.month,
       "Transaction ID": t.id,
-      Member: memberName(t.memberId),
+      Borrower: memberName(t.memberId),
       Type: t.type,
       Amount: t.amount,
       "Loan ID": t.loanId || "",
@@ -1312,6 +1377,13 @@ export default function App() {
     }));
 
     XLSX.utils.book_append_sheet(      wb, XLSX.utils.json_to_sheet(memberRows), "Members"    );
+    if (externalBorrowerRows.length) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(externalBorrowerRows),
+        "External Borrowers"
+      );
+    }
     XLSX.utils.book_append_sheet(      wb, XLSX.utils.json_to_sheet(loanRows), "Loans"    );
     XLSX.utils.book_append_sheet(      wb, XLSX.utils.json_to_sheet(transactionRows), "Transactions"    );
     XLSX.utils.book_append_sheet(      wb, XLSX.utils.json_to_sheet(generalFundRows), "General Fund"    );
@@ -1368,6 +1440,10 @@ export default function App() {
         };
         updateData((current) => ({
           members: mergeById(current.members, backup.data.members),
+          externalBorrowers: mergeById(
+            current.externalBorrowers,
+            backup.data.externalBorrowers || []
+          ),
           loans: mergeById(current.loans, backup.data.loans),
           transactions: mergeById(current.transactions, backup.data.transactions)
         }));
@@ -1973,7 +2049,7 @@ setPage(name);
                 <div className="panel-heading">
                   <div>
                     <h3>Pending interest collection</h3>
-                    <p>Members with unpaid interest, highest due first</p>
+                    <p>Borrowers with unpaid interest, highest due first</p>
                   </div>
                   <strong>{money(interestOutstanding)}</strong>
                 </div>
@@ -2024,6 +2100,7 @@ setPage(name);
           )}
 
                     {page === "Members" && (
+            <>
             <section className="panel">
               <div className="panel-heading">
                 <div>
@@ -2120,6 +2197,58 @@ setPage(name);
                 </table>
               </div>
             </section>
+            <section className="panel">
+              <div className="panel-heading">
+                <div>
+                  <h3>External borrowers</h3>
+                  <p>Separate from regular members and monthly savings</p>
+                </div>
+                {isAdmin && (
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={() => setModal({ type: "add-external-borrower" })}
+                  >
+                    + Add External Borrower
+                  </button>
+                )}
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Borrower ID</th>
+                      <th>Name</th>
+                      <th>Phone</th>
+                      <th>Loan taken</th>
+                      <th>Principal left</th>
+                      <th>Interest due</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.externalBorrowers.map((borrower) => {
+                      const summary = borrowerSummary.find(
+                        (item) => item.member.id === borrower.id
+                      );
+                      return (
+                        <tr key={borrower.id}>
+                          <td>{borrower.id}</td>
+                          <td><strong>{borrower.name}</strong></td>
+                          <td>{borrower.phone || "—"}</td>
+                          <td>{money(summary?.totalBorrowed || 0)}</td>
+                          <td>{money(summary?.principalRemaining || 0)}</td>
+                          <td>{money(summary?.interestRemaining || 0)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {!data.externalBorrowers.length && (
+                  <div className="empty-state">No external borrowers added.</div>
+                )}
+              </div>
+            </section>
+            </>
           )}
 
           {page === "Monthly Collection" && (
@@ -2243,7 +2372,7 @@ setPage(name);
               <section className="panel">
                 <div className="panel-heading">
                   <div>
-                    <h3>Member loan report</h3>
+                    <h3>Borrower loan report</h3>
                     <p>Loan and interest status for {month}</p>
                   </div>
                   <button className="btn btn-primary" onClick={exportExcel}>
@@ -2255,7 +2384,7 @@ setPage(name);
                   <table>
                     <thead>
                       <tr>
-                        <th>Member</th>
+                        <th>Borrower</th>
                         <th>Total loan taken</th>
                         <th>Principal repaid</th>
                       <th>Principal remaining</th>
@@ -2263,7 +2392,7 @@ setPage(name);
                       </tr>
                     </thead>
                     <tbody>
-                      {memberSummary.map((item) => (
+                      {borrowerSummary.map((item) => (
                         <tr key={item.member.id}>
                           <td><strong>{item.member.name}</strong><small>{item.member.id}</small></td>
                           <td>{money(item.totalBorrowed)}</td>
@@ -2317,6 +2446,7 @@ setPage(name);
           key={`${modal.type}-${modal.memberId || modal.loan?.id || modal.member?.id || ""}`}
           modal={modal}
           members={data.members}
+          externalBorrowers={data.externalBorrowers}
           loans={data.loans}
           transactions={data.transactions}
           month={month}
@@ -2328,6 +2458,7 @@ setPage(name);
           onCreateLoan={createLoan}
           onAddTransaction={addTransaction}
           onAddMember={addMember}
+          onAddExternalBorrower={addExternalBorrower}
           onSaveMember={saveMember}
           loanPosition={loanPosition}
           memberName={memberName}
@@ -2750,6 +2881,7 @@ function TransactionTable({
 function Modal({
 modal,
   members,
+  externalBorrowers,
   loans,
   transactions,
   month,
@@ -2759,6 +2891,7 @@ modal,
   onCreateLoan,
   onAddTransaction,
   onAddMember,
+  onAddExternalBorrower,
   onSaveMember,
   loanPosition,
   onCancelTransaction,
@@ -2768,6 +2901,10 @@ modal,
     modal.memberId || modal.loan?.memberId || ""
 );
   const [loanId, setLoanId] = useState(modal.loan?.id || "");
+  const [borrowerType, setBorrowerType] = useState(
+    modal.borrowerType ||
+      (modal.memberId?.startsWith("EXT") ? "external" : "member")
+  );
   const [amount, setAmount] = useState(
     modal.type === "manual-regular" ? "1000" : ""
 );
@@ -2804,6 +2941,13 @@ const [dueDate, setDueDate] = useState("");
   const selectedLoan =
     activeMemberLoans.find((l) => l.id === loanId) ||
     (modal.loan?.status === "active" ? modal.loan : activeMemberLoans[0]);
+  const borrowerOptions = modal.type === "new-loan"
+    ? borrowerType === "external"
+      ? externalBorrowers
+      : members
+    : modal.type === "payment"
+      ? [...members, ...externalBorrowers]
+      : members;
 
   // Calculate interest using the actual payment month.
   const position = selectedLoan
@@ -2865,6 +3009,24 @@ const [dueDate, setDueDate] = useState("");
           return;
         }
 
+        if (modal.type === "add-external-borrower") {
+          if (!memberNameValue.trim()) {
+            alert("Borrower name cannot be empty.");
+            return;
+          }
+          if (!phone.trim()) {
+            alert("Phone number cannot be empty.");
+            return;
+          }
+
+          await onAddExternalBorrower({
+            name: memberNameValue.trim(),
+            phone: phone.trim(),
+            photo: photo.trim()
+          });
+          return;
+        }
+
         await onAddMember({
           name: memberNameValue.trim(),
           phone: phone.trim(),
@@ -2886,6 +3048,7 @@ const [dueDate, setDueDate] = useState("");
 
         await onCreateLoan({
           memberId,
+          borrowerType,
           amount: value,
           rate,
           startMonth,
@@ -3070,6 +3233,7 @@ className="modal-backdrop"
     "new-loan": "Create New Loan",
     "loan-payment": "Record Loan Payment",
     "add-member": "Add Member",
+    "add-external-borrower": "Add External Borrower",
     "edit-member": "Edit Member"
   }[modal.type];
 
@@ -3090,16 +3254,25 @@ className="modal-backdrop"
         </div>
 
         <div className="form-grid">
-          {modal.type === "add-member" || modal.type === "edit-member" ? (
+          {modal.type === "add-member" ||
+          modal.type === "add-external-borrower" ||
+          modal.type === "edit-member" ? (
             <>
-              {modal.type === "add-member" && (
+              {(modal.type === "add-member" ||
+                modal.type === "add-external-borrower") && (
                 <p className="form-hint">
-                  A unique Member ID will be assigned automatically when saved.
+                  {modal.type === "add-external-borrower"
+                    ? "A unique External Borrower ID will be assigned automatically when saved."
+                    : "A unique Member ID will be assigned automatically when saved."}
                 </p>
               )}
 
               <label className="field">
-                <span>Member name</span>
+                <span>
+                  {modal.type === "add-external-borrower"
+                    ? "Borrower name"
+                    : "Member name"}
+                </span>
                 <input
                   value={memberNameValue}
                   required
@@ -3112,7 +3285,10 @@ className="modal-backdrop"
                 <input
                   type="tel"
                   value={phone}
-                  required={modal.type === "add-member"}
+                  required={
+                    modal.type === "add-member" ||
+                    modal.type === "add-external-borrower"
+                  }
                   onChange={(e) => setPhone(e.target.value)}
                 />
               </label>
@@ -3136,7 +3312,9 @@ className="modal-backdrop"
                   ? "Saving..."
                   : modal.type === "add-member"
                     ? "Add member"
-                    : "Save member"}
+                    : modal.type === "add-external-borrower"
+                      ? "Add External Borrower"
+                      : "Save member"}
               </button>
             </>
           ) : (
@@ -3144,23 +3322,51 @@ className="modal-backdrop"
               {(modal.type === "new-loan" ||
                 modal.type === "payment" ||
                 modal.type === "manual-regular") && (
+                <>
+                {modal.type === "new-loan" && (
+                  <label className="field">
+                    <span>Borrower type</span>
+                    <select
+                      value={borrowerType}
+                      onChange={(e) => {
+                        setBorrowerType(e.target.value);
+                        setMemberId("");
+                        setLoanId("");
+                      }}
+                    >
+                      <option value="member">Regular member</option>
+                      <option value="external">External borrower</option>
+                    </select>
+                  </label>
+                )}
                 <label className="field">
-                  <span>Select member</span>
+                  <span>
+                    {modal.type === "new-loan" && borrowerType === "external"
+                      ? "Select external borrower"
+                      : modal.type === "new-loan"
+                        ? "Select member"
+                        : "Select borrower"}
+                  </span>
             <select
               value={memberId}
               onChange={(e) => {
-setMemberId(e.target.value);
+const selectedId = e.target.value;
+setMemberId(selectedId);
                       setLoanId("");
+if (selectedId.startsWith("EXT") && paymentType === "regular") {
+  setPaymentType("interest");
+}
                     }}
             >
-              <option value="">Select member</option>
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.id} — {m.name}
+              <option value="">Select borrower</option>
+              {borrowerOptions.map((borrower) => (
+                <option key={borrower.id} value={borrower.id}>
+                  {borrower.id} — {borrower.name}
                 </option>
               ))}
             </select>
           </label>
+          </>
 )}
 
               {modal.type === "new-loan" && (
@@ -3362,7 +3568,7 @@ setMemberId(e.target.value);
               value={paymentType}
               onChange={(e) => setPaymentType(e.target.value)}
             >
-{modal.type === "payment" && (
+{modal.type === "payment" && !memberId.startsWith("EXT") && (
               <option value="regular">Regular savings</option>
 )}
               <option value="interest">Interest only</option>

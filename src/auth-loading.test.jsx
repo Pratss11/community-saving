@@ -118,6 +118,7 @@ describe("initial application readiness", () => {
     const unsubscribe = supabaseAdapter.subscribeToCommunityData(onData, vi.fn());
     const latestData = {
       members: [{ id: "latest" }],
+      externalBorrowers: [],
       loans: [],
       transactions: [],
       monthlySavings: [],
@@ -303,16 +304,57 @@ describe("initial application readiness", () => {
     );
   });
 
+  it("creates an external borrower through the admin-only Supabase RPC", async () => {
+    const result = {
+      borrower: {
+        id: "EXT001",
+        name: "External borrower",
+        phone: "5551234567",
+        photo: ""
+      },
+      revision: 5
+    };
+    mocks.client.rpc.mockResolvedValue({ data: result, error: null });
+
+    await expect(supabaseAdapter.createExternalBorrower({
+      name: "External borrower",
+      phone: "5551234567",
+      photo: ""
+    })).resolves.toEqual(result);
+    expect(mocks.client.rpc).toHaveBeenCalledWith(
+      "admin_add_external_borrower",
+      {
+        p_full_name: "External borrower",
+        p_phone: "5551234567",
+        p_photo_url: null
+      }
+    );
+  });
+
   it("loads normalized records from the Supabase RPC", async () => {
-    const snapshot = {
-      members: [{ id: "CS001", name: "Member", phone: "", photo: "" }],
+    const externalBorrower = {
+      id: "EXT001",
+      name: "External borrower",
+      phone: "5551234567",
+      photo: ""
+    };
+    const remoteSnapshot = {
+      members: [
+        { id: "CS001", name: "Member", phone: "", photo: "" },
+        externalBorrower
+      ],
       loans: [],
       transactions: [],
       monthlySavings: [],
       ledgerHistory: [],
       syncRevision: 3
     };
-    mocks.client.rpc.mockResolvedValue({ data: snapshot, error: null });
+    const snapshot = {
+      ...remoteSnapshot,
+      members: remoteSnapshot.members.filter((member) => !member.id.startsWith("EXT")),
+      externalBorrowers: [externalBorrower]
+    };
+    mocks.client.rpc.mockResolvedValue({ data: remoteSnapshot, error: null });
     const channel = {
       on: vi.fn(),
       subscribe: vi.fn()

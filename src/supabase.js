@@ -201,7 +201,14 @@ async function loadCommunityData() {
     );
   }
 
-  return data;
+  const externalBorrowers = data.members.filter(
+    (member) => /^EXT\d{3}$/.test(member.id)
+  );
+  return {
+    ...data,
+    members: data.members.filter((member) => !/^EXT\d{3}$/.test(member.id)),
+    externalBorrowers
+  };
 }
 
 export async function logoutSupabase() {
@@ -369,4 +376,33 @@ export async function createCommunityMember({ name, phone, photo }) {
   }
 
   return { member, revision };
+}
+
+export async function createExternalBorrower({ name, phone, photo }) {
+  if (!supabase) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const { data, error } = await supabase.rpc("admin_add_external_borrower", {
+    p_full_name: name,
+    p_phone: phone,
+    p_photo_url: photo || null
+  });
+
+  if (error) throw error;
+  const borrower = data?.borrower;
+  const revision = Number(data?.revision);
+  if (
+    !borrower ||
+    !/^EXT\d{3}$/.test(borrower.id) ||
+    typeof borrower.name !== "string" ||
+    typeof borrower.phone !== "string" ||
+    typeof borrower.photo !== "string" ||
+    !Number.isInteger(revision) ||
+    revision < 1
+  ) {
+    throw new Error("Supabase returned an invalid external borrower record.");
+  }
+
+  return { borrower, revision };
 }
