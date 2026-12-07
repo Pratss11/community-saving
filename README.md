@@ -47,6 +47,8 @@ The normalized-storage script runs in a transaction. If it reports an error befo
 
 Do not change existing Admin or Treasurer profile roles during this cutover. Row-level security remains enabled; normalized reads/writes are performed through role-checked database functions.
 
+To enable the Admin-only Add Member option, apply [`supabase/migrations/20261212_admin_add_member.sql`](./supabase/migrations/20261212_admin_add_member.sql) once after the existing normalized-storage and combined-fund migrations. It adds a role-checked member-creation RPC, allocates the next `CS###` ID atomically, and preserves all existing member and financial records. Do not rerun or modify earlier migrations.
+
 If the app reports `Could not find the function public.load_community_data` in the schema cache, check whether the RPC was created:
 
 ```sql

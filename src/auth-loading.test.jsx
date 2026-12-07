@@ -276,6 +276,33 @@ describe("initial application readiness", () => {
     );
   });
 
+  it("creates a member through the admin-only Supabase RPC", async () => {
+    const result = {
+      member: {
+        id: "CS041",
+        name: "New member",
+        phone: "5551234567",
+        photo: ""
+      },
+      revision: 4
+    };
+    mocks.client.rpc.mockResolvedValue({ data: result, error: null });
+
+    await expect(supabaseAdapter.createCommunityMember({
+      name: "New member",
+      phone: "5551234567",
+      photo: ""
+    })).resolves.toEqual(result);
+    expect(mocks.client.rpc).toHaveBeenCalledWith(
+      "admin_add_community_member",
+      {
+        p_full_name: "New member",
+        p_phone: "5551234567",
+        p_photo_url: null
+      }
+    );
+  });
+
   it("loads normalized records from the Supabase RPC", async () => {
     const snapshot = {
       members: [{ id: "CS001", name: "Member", phone: "", photo: "" }],

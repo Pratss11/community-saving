@@ -341,3 +341,32 @@ export async function saveCommunityData(data, expectedRevision) {
   if (error) throw error;
   return result;
 }
+
+export async function createCommunityMember({ name, phone, photo }) {
+  if (!supabase) {
+    throw new Error("Supabase is not configured.");
+  }
+
+  const { data, error } = await supabase.rpc("admin_add_community_member", {
+    p_full_name: name,
+    p_phone: phone,
+    p_photo_url: photo || null
+  });
+
+  if (error) throw error;
+  const member = data?.member;
+  const revision = Number(data?.revision);
+  if (
+    !member ||
+    !/^CS\d{3}$/.test(member.id) ||
+    typeof member.name !== "string" ||
+    typeof member.phone !== "string" ||
+    typeof member.photo !== "string" ||
+    !Number.isInteger(revision) ||
+    revision < 1
+  ) {
+    throw new Error("Supabase returned an invalid new member record.");
+  }
+
+  return { member, revision };
+}

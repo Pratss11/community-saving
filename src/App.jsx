@@ -11,6 +11,7 @@ import {
   loginWithMemberId,
   registerMember,
   createMemberInvite,
+  createCommunityMember,
   createMemberPasswordResetCode,
   submitMemberPasswordReset,
   resetPassword,
@@ -1200,6 +1201,23 @@ export default function App() {
     notify("Member updated.");
   }
 
+  async function addMember(values) {
+    if (!isAdmin) {
+      throw new Error("Only administrators can add members.");
+    }
+
+    const result = await createCommunityMember(values);
+    cloudRevisionRef.current = result.revision;
+    updateData((prev) => ({
+      ...prev,
+      members: prev.members.some((member) => member.id === result.member.id)
+        ? prev.members
+        : [...prev.members, result.member]
+    }));
+    setModal(null);
+    notify(`Member ${result.member.id} added.`);
+  }
+
   function resetAllData() {
     if (!isAdmin) {
       notify("Only administrators can reset all data.");
@@ -2012,12 +2030,23 @@ setPage(name);
                   <h3>Members directory</h3>
                   <p>All registered members and their loan position</p>
                 </div>
-                <input
-                  className="search-input"
-                  placeholder="Search member..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
+                <div className="members-actions">
+                  <input
+                    className="search-input"
+                    placeholder="Search member..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                  {isAdmin && (
+                    <button
+                      className="btn btn-primary"
+                      type="button"
+                      onClick={() => setModal({ type: "add-member" })}
+                    >
+                      + Add Member
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="table-wrap">
@@ -2298,6 +2327,7 @@ setPage(name);
           onClose={() => setModal(null)}
           onCreateLoan={createLoan}
           onAddTransaction={addTransaction}
+          onAddMember={addMember}
           onSaveMember={saveMember}
           loanPosition={loanPosition}
           memberName={memberName}
@@ -2728,6 +2758,7 @@ modal,
   onClose,
   onCreateLoan,
   onAddTransaction,
+  onAddMember,
   onSaveMember,
   loanPosition,
   onCancelTransaction,
@@ -2820,6 +2851,24 @@ const [dueDate, setDueDate] = useState("");
           name: memberNameValue.trim(),
           phone,
           photo
+        });
+        return;
+      }
+
+      if (modal.type === "add-member") {
+        if (!memberNameValue.trim()) {
+          alert("Member name cannot be empty.");
+          return;
+        }
+        if (!phone.trim()) {
+          alert("Phone number cannot be empty.");
+          return;
+        }
+
+        await onAddMember({
+          name: memberNameValue.trim(),
+          phone: phone.trim(),
+          photo: photo.trim()
         });
         return;
       }
@@ -3020,6 +3069,7 @@ className="modal-backdrop"
     "manual-regular": "Manual Regular Payment",
     "new-loan": "Create New Loan",
     "loan-payment": "Record Loan Payment",
+    "add-member": "Add Member",
     "edit-member": "Edit Member"
   }[modal.type];
 
@@ -3040,12 +3090,19 @@ className="modal-backdrop"
         </div>
 
         <div className="form-grid">
-          {modal.type === "edit-member" ? (
+          {modal.type === "add-member" || modal.type === "edit-member" ? (
             <>
+              {modal.type === "add-member" && (
+                <p className="form-hint">
+                  A unique Member ID will be assigned automatically when saved.
+                </p>
+              )}
+
               <label className="field">
                 <span>Member name</span>
                 <input
                   value={memberNameValue}
+                  required
                   onChange={(e) => setMemberNameValue(e.target.value)}
                 />
               </label>
@@ -3053,14 +3110,17 @@ className="modal-backdrop"
               <label className="field">
                 <span>Phone number</span>
                 <input
+                  type="tel"
                   value={phone}
+                  required={modal.type === "add-member"}
                   onChange={(e) => setPhone(e.target.value)}
                 />
               </label>
 
               <label className="field">
-                <span>Photo URL</span>
+                <span>Photo URL (optional)</span>
                 <input
+                  type="url"
                   value={photo}
                   onChange={(e) => setPhoto(e.target.value)}
                   placeholder="https://..."
@@ -3072,7 +3132,11 @@ className="modal-backdrop"
                 onClick={submit}
                 disabled={isSubmitting}
               >
-                {isSubmitting ? "Saving..." : "Save member"}
+                {isSubmitting
+                  ? "Saving..."
+                  : modal.type === "add-member"
+                    ? "Add member"
+                    : "Save member"}
               </button>
             </>
           ) : (
