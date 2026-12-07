@@ -61,6 +61,8 @@ After normalized storage is configured, run [`supabase/migrations/20261208_membe
 
 For Admin-issued password reset codes, run [`supabase/migrations/20261209_member_password_reset_codes.sql`](./supabase/migrations/20261209_member_password_reset_codes.sql) once after the member self-service migration.
 
+Before enabling member registration, apply [`supabase/migrations/20261210_fix_member_registration_profile.sql`](./supabase/migrations/20261210_fix_member_registration_profile.sql) after the member self-service migration. It allows the auth trigger's default `viewer` profile and lets registration promote that unassigned profile to `member`. If earlier migrations were run manually, verify the existing schema before applying anything; do not blindly rerun them.
+
 Deploy or redeploy the Edge Functions with the Supabase CLI:
 
 ```powershell
