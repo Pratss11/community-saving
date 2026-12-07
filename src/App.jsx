@@ -2941,13 +2941,12 @@ const [dueDate, setDueDate] = useState("");
   const selectedLoan =
     activeMemberLoans.find((l) => l.id === loanId) ||
     (modal.loan?.status === "active" ? modal.loan : activeMemberLoans[0]);
-  const borrowerOptions = modal.type === "new-loan"
-    ? borrowerType === "external"
-      ? externalBorrowers
-      : members
-    : modal.type === "payment"
-      ? [...members, ...externalBorrowers]
-      : members;
+  const borrowerOptions = modal.type === "new-loan" || modal.type === "payment"
+    ? [...members, ...externalBorrowers]
+    : members;
+  const externalBorrowerIds = new Set(
+    externalBorrowers.map((borrower) => borrower.id)
+  );
 
   // Calculate interest using the actual payment month.
   const position = selectedLoan
@@ -3323,36 +3322,17 @@ className="modal-backdrop"
                 modal.type === "payment" ||
                 modal.type === "manual-regular") && (
                 <>
-                {modal.type === "new-loan" && (
-                  <label className="field">
-                    <span>Borrower type</span>
-                    <select
-                      value={borrowerType}
-                      onChange={(e) => {
-                        setBorrowerType(e.target.value);
-                        setMemberId("");
-                        setLoanId("");
-                      }}
-                    >
-                      <option value="member">Regular member</option>
-                      <option value="external">External borrower</option>
-                    </select>
-                  </label>
-                )}
                 <label className="field">
-                  <span>
-                    {modal.type === "new-loan" && borrowerType === "external"
-                      ? "Select external borrower"
-                      : modal.type === "new-loan"
-                        ? "Select member"
-                        : "Select borrower"}
-                  </span>
+                  <span>Select borrower</span>
             <select
               value={memberId}
               onChange={(e) => {
 const selectedId = e.target.value;
 setMemberId(selectedId);
                       setLoanId("");
+setBorrowerType(
+  externalBorrowerIds.has(selectedId) ? "external" : "member"
+);
 if (selectedId.startsWith("EXT") && paymentType === "regular") {
   setPaymentType("interest");
 }
@@ -3361,7 +3341,10 @@ if (selectedId.startsWith("EXT") && paymentType === "regular") {
               <option value="">Select borrower</option>
               {borrowerOptions.map((borrower) => (
                 <option key={borrower.id} value={borrower.id}>
-                  {borrower.id} — {borrower.name}
+                  {borrower.name} ({borrower.id}) —{" "}
+                  {externalBorrowerIds.has(borrower.id)
+                    ? "External Borrower"
+                    : "Member"}
                 </option>
               ))}
             </select>
